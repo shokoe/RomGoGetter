@@ -21,7 +21,7 @@ RomGoGetter started as a 1G1R tool — pick the best regional variant of each ga
 ```
 git clone https://github.com/shokoe/RomGoGetter
 cd RomGoGetter
-python RomGoGetter_v0_17.pyw
+python RomGoGetter_v0.18.pyw
 ```
 
 Currently tested only on Windows.
@@ -154,7 +154,7 @@ A title is shown as **Missing** (red `✗`) when it was matched to a ROM in the 
 ## File layout
 
 ```
-RomGoGetter_v0.17.pyw        # main script
+RomGoGetter_v0.18.pyw        # main script
 aria2c.exe                   # required for Minerva downloads (Windows)
 RomGoGetter_settings.json    # auto-created, persists all settings
 RomGoGetter_groups.json      # auto-created, persists URL groups
