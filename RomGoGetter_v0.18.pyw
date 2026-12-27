@@ -196,6 +196,16 @@ def format_size(total_bytes: int) -> str:
     return f"{total_bytes:.1f} PB"
 
 
+def safe_filename(name: str) -> str:
+    """Return a filesystem-safe basename; reject path traversal/empty names."""
+    name = os.path.basename((name or '').replace('\\', '/')).strip()
+    # drop control chars
+    name = ''.join(ch for ch in name if ch >= ' ' and ch != '\x7f')
+    if not name or name in {'.', '..'}:
+        raise ValueError(f"Unsafe filename: {name!r}")
+    return name
+
+
 def format_eta(seconds: float) -> str:
     if seconds < 0 or seconds == float('inf'):
         return '--:--'
@@ -956,9 +966,49 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
         lolroms_path = url[url.index('lolroms.com') + len('lolroms.com'):]
         page_title   = html.unescape(unquote(lolroms_path.strip('/')))
 
-    # Extract file-list ul only (skip folder-list).
-    # Use a find-from approach so a preceding </ul> (folder-list) doesn't truncate us.
-    # File list is the second <ul> inside <main> — find it by position
+    results = []
+    seen = set()
+
+    def _add(fname, size_str, lolroms_href):
+        direct_url = 'https://lolroms.com' + quote(lolroms_href, safe='/%:@!$&\'()*+,;=')
+        key = (fname, direct_url)
+        if fname and key not in seen:
+            seen.add(key)
+            results.append((fname, size_str, direct_url))
+
+    # --- New layout (2026+): <div class="row"> ... <a href="...">NAME</a><span class="file-meta">DATE • SIZE</span>
+    for row in re.findall(r'<div[^>]*class=["\'][^"\']*\brow\b[^"\']*["\'][^>]*>(.*?)</div>',
+                          content, re.DOTALL | re.IGNORECASE):
+        href_m = re.search(r'\bhref=["\']([^"\']+)["\']', row, re.IGNORECASE)
+        if not href_m:
+            continue
+        href = href_m.group(1).split('#')[0]
+        lolroms_href = href[href.index('lolroms.com') + len('lolroms.com'):] if (wayback and 'lolroms.com' in href) else href
+        name = unquote(lolroms_href.split('/')[-1])
+        ext = os.path.splitext(name)[1]
+        if not ext:
+            continue  # folder/navigation link
+
+        a_text = re.search(r'<a[^>]*>(.*?)</a>', row, re.DOTALL | re.IGNORECASE)
+        if a_text:
+            label = html.unescape(re.sub(r'<[^>]+>', '', a_text.group(1)).strip())
+            fname = label + ext if label and not label.lower().endswith(ext.lower()) else (label or html.unescape(name))
+        else:
+            fname = html.unescape(name)
+
+        size_m = re.search(r'class=["\']file-meta["\'][^>]*>(.*?)</(?:span|div|td|small)>', row, re.DOTALL | re.IGNORECASE)
+        size_str = ''
+        if size_m:
+            meta = html.unescape(re.sub(r'<[^>]+>', '', size_m.group(1)).strip())
+            # format "2026-08-01 • 1 GB" -> take size after separator
+            parts = re.split(r'\s*[•·|]\s*', meta)
+            size_str = parts[-1].strip() if parts else meta
+        _add(fname, size_str, lolroms_href)
+
+    if results:
+        return results, page_title
+
+    # --- Old layout fallback: <main> ul/li.file-item
     main_m = re.search(r'<main[^>]*>(.*)', content, re.DOTALL | re.IGNORECASE)
     main_content = main_m.group(1) if main_m else content
     uls = list(re.finditer(r'<ul[^>]*>', main_content, re.IGNORECASE))
@@ -970,7 +1020,6 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
     if ul_end:
         file_list_block = file_list_block[:ul_end.start()]
 
-    results = []
     for li in re.findall(r'<li[^>]*class=["\']file-item["\'][^>]*>(.*?)</li>',
                          file_list_block, re.DOTALL | re.IGNORECASE):
         href_match = re.search(r'\bhref=["\']([^"\']+)["\']', li, re.IGNORECASE)
@@ -998,11 +1047,7 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
         if not size_m:
             size_m = re.search(r'<span\s+class=["\']file-size["\']>(.*?)</span>', li, re.IGNORECASE)
         size_str = html.unescape(size_m.group(1)).strip() if size_m else ''
-
-        # Build direct URL — href already has correct percent-encoding, just ensure spaces encoded
-        direct_url = 'https://lolroms.com' + quote(lolroms_href, safe='/%:@!$&\'()*+,;=')
-        if fname:
-            results.append((fname, size_str, direct_url))
+        _add(fname, size_str, lolroms_href)
 
     return results, page_title
 
@@ -7985,7 +8030,7 @@ class App:
                     return
                 fname     = data['selected']['filename']
                 size_str  = data['selected']['size']
-                dest_path = os.path.join(dest_dir, fname)
+                dest_path = os.path.join(dest_dir, safe_filename(fname))
                 bad_path  = dest_path + '.bad'
                 part_path = dest_path + '.part'
                 url       = url_map.get(fname)
@@ -8209,7 +8254,7 @@ class App:
             with ThreadPoolExecutor(max_workers=20) as executor:
 
                 def submit_slot(slot, fname, url, size):
-                    dest_path = os.path.join(dest_dir, fname)
+                    dest_path = os.path.join(dest_dir, safe_filename(fname))
                     self.update_slot(slot, fname, 0, size or 1)
                     return executor.submit(
                         self._download_file, slot, fname, url, dest_path,
