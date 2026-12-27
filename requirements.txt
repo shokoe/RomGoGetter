@@ -1,0 +1,7 @@
+# RomGoGetter używa wyłącznie standardowej biblioteki Pythona.
+# Brak pakietów pip do zainstalowania.
+#
+# Wymagania systemowe:
+# - Python 3
+# - tkinter (pakiet systemowy: python3-tk / tk / python3-tkinter)
+# - aria2c (pakiet systemowy: aria2)

@@ -1,0 +1,17 @@
+# local/runtime
+.venv/
+logs/
+.etag_cache
+.romgogetter_sizes
+.romgogetter.lock
+*.part
+*.aria2
+
+# local settings (personal)
+RomGoGetter_settings.json
+RomGoGetter_groups.json
+RomGoGetter_dat_groups.json
+
+# python
+__pycache__/
+*.pyc
