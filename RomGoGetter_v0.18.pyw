@@ -414,6 +414,44 @@ def parse_size_bytes_dat(size_str: str) -> int:
 
 # ── Network ───────────────────────────────────────────────────────────────────
 
+def _is_blocked_host(host: str) -> bool:
+    """Block obvious local/private targets (basic SSRF guard)."""
+    import ipaddress
+    host = (host or '').strip().lower().rstrip('.')
+    if not host:
+        return True
+    if host in ('localhost', 'localhost.localdomain') or host.endswith('.local'):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return (
+            ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+        )
+    except ValueError:
+        # hostname (not literal IP) — allow; DNS rebinding is out of scope here
+        return False
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from urllib.parse import urlparse as _urlparse
+        p = _urlparse(newurl)
+        scheme = (p.scheme or '').lower()
+        if scheme not in ('http', 'https'):
+            raise urllib.error.URLError(f"Blocked redirect to disallowed scheme: {scheme!r}")
+        if _is_blocked_host(p.hostname or ''):
+            raise urllib.error.URLError(f"Blocked redirect to local/private host: {p.hostname!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# Install a global opener that blocks unsafe redirects for all urlopen() calls.
+try:
+    urllib.request.install_opener(urllib.request.build_opener(_SafeRedirectHandler()))
+except Exception:
+    pass
+
+
 def make_headers(access: str = None, secret: str = None) -> dict:
     h = {'User-Agent': 'Mozilla/5.0'}
     if access and secret:
@@ -423,9 +461,12 @@ def make_headers(access: str = None, secret: str = None) -> dict:
 
 def fetch_page(url: str, access: str = None, secret: str = None) -> str:
     from urllib.parse import urlparse as _urlparse
-    scheme = _urlparse(url).scheme.lower()
+    p = _urlparse(url)
+    scheme = (p.scheme or '').lower()
     if scheme not in ('http', 'https'):
         raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+    if _is_blocked_host(p.hostname or ''):
+        raise ValueError(f"Blocked local/private host: {p.hostname!r}")
     req = urllib.request.Request(url, headers=make_headers(access, secret))
     with urllib.request.urlopen(req) as r:
         return r.read().decode('utf-8', errors='replace')
@@ -849,9 +890,12 @@ def fetch_view_archive_filenames(url: str, access: str = None, secret: str = Non
     """Fetch file list from an archive.org view_archive.php ZIP viewer URL."""
     import urllib.parse as _up
 
-    scheme = _up.urlparse(url).scheme.lower()
+    purl = _up.urlparse(url)
+    scheme = (purl.scheme or '').lower()
     if scheme not in ('http', 'https'):
         raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+    if _is_blocked_host(purl.hostname or ''):
+        raise ValueError(f"Blocked local/private host: {purl.hostname!r}")
 
     m = re.search(r'archive=(?:/\d+)?/items/([^/&]+)/([^&]+\.zip)', url, re.IGNORECASE)
     if not m:
@@ -952,9 +996,12 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
     url = url.split('#')[0].rstrip('/')
 
     from urllib.parse import urlparse as _urlparse
-    scheme = _urlparse(url).scheme.lower()
+    purl = _urlparse(url)
+    scheme = (purl.scheme or '').lower()
     if scheme not in ('http', 'https'):
         raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+    if _is_blocked_host(purl.hostname or ''):
+        raise ValueError(f"Blocked local/private host: {purl.hostname!r}")
 
     wayback = is_wayback_lolroms_url(url)
 
