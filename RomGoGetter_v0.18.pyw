@@ -416,7 +416,7 @@ def parse_size_bytes_dat(size_str: str) -> int:
 
 def _is_blocked_host(host: str) -> bool:
     """Block obvious local/private targets (basic SSRF guard)."""
-    import ipaddress
+    import ipaddress, socket
     host = (host or '').strip().lower().rstrip('.')
     if not host:
         return True
@@ -429,7 +429,22 @@ def _is_blocked_host(host: str) -> bool:
             or ip.is_reserved or ip.is_multicast or ip.is_unspecified
         )
     except ValueError:
-        # hostname (not literal IP) — allow; DNS rebinding is out of scope here
+        # Resolve hostname and block if any address is local/private.
+        try:
+            infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            return False  # let urlopen report DNS errors
+        for info in infos:
+            addr = info[4][0]
+            try:
+                ip = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if (
+                ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+            ):
+                return True
         return False
 
 
@@ -726,6 +741,12 @@ def fetch_minerva_filenames(url: str) -> tuple[list, str | None]:
             html = f.read()
         page_title = os.path.splitext(os.path.basename(url.strip()))[0]
     else:
+        from urllib.parse import urlparse as _urlparse
+        purl = _urlparse(url)
+        if (purl.scheme or '').lower() not in ('http', 'https'):
+            raise ValueError(f"Unsupported URL scheme: {purl.scheme!r}")
+        if _is_blocked_host(purl.hostname or ''):
+            raise ValueError(f"Blocked local/private host: {purl.hostname!r}")
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0'})
         with urllib.request.urlopen(req, timeout=30) as r:
             html = r.read().decode('utf-8', errors='replace')
