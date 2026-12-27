@@ -422,6 +422,10 @@ def make_headers(access: str = None, secret: str = None) -> dict:
 
 
 def fetch_page(url: str, access: str = None, secret: str = None) -> str:
+    from urllib.parse import urlparse as _urlparse
+    scheme = _urlparse(url).scheme.lower()
+    if scheme not in ('http', 'https'):
+        raise ValueError(f"Unsupported URL scheme: {scheme!r}")
     req = urllib.request.Request(url, headers=make_headers(access, secret))
     with urllib.request.urlopen(req) as r:
         return r.read().decode('utf-8', errors='replace')
@@ -845,6 +849,10 @@ def fetch_view_archive_filenames(url: str, access: str = None, secret: str = Non
     """Fetch file list from an archive.org view_archive.php ZIP viewer URL."""
     import urllib.parse as _up
 
+    scheme = _up.urlparse(url).scheme.lower()
+    if scheme not in ('http', 'https'):
+        raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+
     m = re.search(r'archive=(?:/\d+)?/items/([^/&]+)/([^&]+\.zip)', url, re.IGNORECASE)
     if not m:
         raise ValueError(f"Cannot parse view_archive URL: {url}")
@@ -1145,6 +1153,10 @@ def fetch_libretro_dat(dat_name: str) -> str | None:
     from urllib.parse import quote
     url = LIBRETRO_DAT_BASE + quote(dat_name + '.dat')
     try:
+        from urllib.parse import urlparse as _urlparse
+        scheme = _urlparse(url).scheme.lower()
+        if scheme not in ('http', 'https'):
+            return None
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0'})
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.read().decode('utf-8', errors='replace')
@@ -6991,6 +7003,7 @@ class App:
             except: return 0
 
         def download_one(slot, file_id, fname, size, torrent_tmp):
+            fname = safe_filename(fname)
             thread_dir = os.path.join(dest_dir, f'thread_{file_id}')
             thread_rel = f'thread_{file_id}'
             os.makedirs(thread_dir, exist_ok=True)
