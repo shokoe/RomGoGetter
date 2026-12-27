@@ -1,6 +1,7 @@
-# RomGoGetter używa wyłącznie standardowej biblioteki Pythona.
-# Brak pakietów pip do zainstalowania.
-#
+# Pakiety Pythona (opcjonalne, ale zalecane)
+cloudscraper>=1.2.71  # Eden/EmuReady (Cloudflare) – bez tego Eden nie zadziała
+rapidfuzz>=3.0.0      # szybsze dopasowanie Top N
+
 # Wymagania systemowe:
 # - Python 3
 # - tkinter (pakiet systemowy: python3-tk / tk / python3-tkinter)

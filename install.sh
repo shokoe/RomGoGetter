@@ -74,10 +74,12 @@ if [ ! -x "$PY" ]; then
   python3 -m venv "$VENV"
 fi
 
-# Opcjonalne zależności projektu (jeśli pojawi się requirements.txt)
+# Zależności Pythona (requirements.txt)
 if [ -f "$ROOT/requirements.txt" ]; then
   "$VENV/bin/pip" install --disable-pip-version-check --upgrade pip
-  "$VENV/bin/pip" install --disable-pip-version-check -r "$ROOT/requirements.txt"
+  if ! "$VENV/bin/pip" install --disable-pip-version-check -r "$ROOT/requirements.txt"; then
+    echo "[romgogetter] uwaga: nie udało się zainstalować części pakietów pip (opcjonalne funkcje mogą być niedostępne)."
+  fi
 fi
 
 if command -v aria2c >/dev/null 2>&1; then
