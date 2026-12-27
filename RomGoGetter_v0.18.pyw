@@ -943,6 +943,11 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
     # Strip fragment (#...) — urllib passes it through unlike browsers
     url = url.split('#')[0].rstrip('/')
 
+    from urllib.parse import urlparse as _urlparse
+    scheme = _urlparse(url).scheme.lower()
+    if scheme not in ('http', 'https'):
+        raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+
     wayback = is_wayback_lolroms_url(url)
 
     headers = {
