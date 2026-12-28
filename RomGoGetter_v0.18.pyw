@@ -196,6 +196,16 @@ def format_size(total_bytes: int) -> str:
     return f"{total_bytes:.1f} PB"
 
 
+def safe_filename(name: str) -> str:
+    """Return a filesystem-safe basename; reject path traversal/empty names."""
+    name = os.path.basename((name or '').replace('\\', '/')).strip()
+    # drop control chars
+    name = ''.join(ch for ch in name if ch >= ' ' and ch != '\x7f')
+    if not name or name in {'.', '..'}:
+        raise ValueError(f"Unsafe filename: {name!r}")
+    return name
+
+
 def format_eta(seconds: float) -> str:
     if seconds < 0 or seconds == float('inf'):
         return '--:--'
@@ -404,6 +414,59 @@ def parse_size_bytes_dat(size_str: str) -> int:
 
 # ── Network ───────────────────────────────────────────────────────────────────
 
+def _is_blocked_host(host: str) -> bool:
+    """Block obvious local/private targets (basic SSRF guard)."""
+    import ipaddress, socket
+    host = (host or '').strip().lower().rstrip('.')
+    if not host:
+        return True
+    if host in ('localhost', 'localhost.localdomain') or host.endswith('.local'):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return (
+            ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+        )
+    except ValueError:
+        # Resolve hostname and block if any address is local/private.
+        try:
+            infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            return False  # let urlopen report DNS errors
+        for info in infos:
+            addr = info[4][0]
+            try:
+                ip = ipaddress.ip_address(addr)
+            except ValueError:
+                continue
+            if (
+                ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_reserved or ip.is_multicast or ip.is_unspecified
+            ):
+                return True
+        return False
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from urllib.parse import urlparse as _urlparse
+        p = _urlparse(newurl)
+        scheme = (p.scheme or '').lower()
+        if scheme not in ('http', 'https'):
+            raise urllib.error.URLError(f"Blocked redirect to disallowed scheme: {scheme!r}")
+        if _is_blocked_host(p.hostname or ''):
+            raise urllib.error.URLError(f"Blocked redirect to local/private host: {p.hostname!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# Install a global opener that blocks unsafe redirects for all urlopen() calls.
+try:
+    urllib.request.install_opener(urllib.request.build_opener(_SafeRedirectHandler()))
+except Exception:
+    pass
+
+
 def make_headers(access: str = None, secret: str = None) -> dict:
     h = {'User-Agent': 'Mozilla/5.0'}
     if access and secret:
@@ -412,6 +475,13 @@ def make_headers(access: str = None, secret: str = None) -> dict:
 
 
 def fetch_page(url: str, access: str = None, secret: str = None) -> str:
+    from urllib.parse import urlparse as _urlparse
+    p = _urlparse(url)
+    scheme = (p.scheme or '').lower()
+    if scheme not in ('http', 'https'):
+        raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+    if _is_blocked_host(p.hostname or ''):
+        raise ValueError(f"Blocked local/private host: {p.hostname!r}")
     req = urllib.request.Request(url, headers=make_headers(access, secret))
     with urllib.request.urlopen(req) as r:
         return r.read().decode('utf-8', errors='replace')
@@ -671,6 +741,12 @@ def fetch_minerva_filenames(url: str) -> tuple[list, str | None]:
             html = f.read()
         page_title = os.path.splitext(os.path.basename(url.strip()))[0]
     else:
+        from urllib.parse import urlparse as _urlparse
+        purl = _urlparse(url)
+        if (purl.scheme or '').lower() not in ('http', 'https'):
+            raise ValueError(f"Unsupported URL scheme: {purl.scheme!r}")
+        if _is_blocked_host(purl.hostname or ''):
+            raise ValueError(f"Blocked local/private host: {purl.hostname!r}")
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0'})
         with urllib.request.urlopen(req, timeout=30) as r:
             html = r.read().decode('utf-8', errors='replace')
@@ -835,6 +911,13 @@ def fetch_view_archive_filenames(url: str, access: str = None, secret: str = Non
     """Fetch file list from an archive.org view_archive.php ZIP viewer URL."""
     import urllib.parse as _up
 
+    purl = _up.urlparse(url)
+    scheme = (purl.scheme or '').lower()
+    if scheme not in ('http', 'https'):
+        raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+    if _is_blocked_host(purl.hostname or ''):
+        raise ValueError(f"Blocked local/private host: {purl.hostname!r}")
+
     m = re.search(r'archive=(?:/\d+)?/items/([^/&]+)/([^&]+\.zip)', url, re.IGNORECASE)
     if not m:
         raise ValueError(f"Cannot parse view_archive URL: {url}")
@@ -933,6 +1016,14 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
     # Strip fragment (#...) — urllib passes it through unlike browsers
     url = url.split('#')[0].rstrip('/')
 
+    from urllib.parse import urlparse as _urlparse
+    purl = _urlparse(url)
+    scheme = (purl.scheme or '').lower()
+    if scheme not in ('http', 'https'):
+        raise ValueError(f"Unsupported URL scheme: {scheme!r}")
+    if _is_blocked_host(purl.hostname or ''):
+        raise ValueError(f"Blocked local/private host: {purl.hostname!r}")
+
     wayback = is_wayback_lolroms_url(url)
 
     headers = {
@@ -956,9 +1047,49 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
         lolroms_path = url[url.index('lolroms.com') + len('lolroms.com'):]
         page_title   = html.unescape(unquote(lolroms_path.strip('/')))
 
-    # Extract file-list ul only (skip folder-list).
-    # Use a find-from approach so a preceding </ul> (folder-list) doesn't truncate us.
-    # File list is the second <ul> inside <main> — find it by position
+    results = []
+    seen = set()
+
+    def _add(fname, size_str, lolroms_href):
+        direct_url = 'https://lolroms.com' + quote(lolroms_href, safe='/%:@!$&\'()*+,;=')
+        key = (fname, direct_url)
+        if fname and key not in seen:
+            seen.add(key)
+            results.append((fname, size_str, direct_url))
+
+    # --- New layout (2026+): <div class="row"> ... <a href="...">NAME</a><span class="file-meta">DATE • SIZE</span>
+    for row in re.findall(r'<div[^>]*class=["\'][^"\']*\brow\b[^"\']*["\'][^>]*>(.*?)</div>',
+                          content, re.DOTALL | re.IGNORECASE):
+        href_m = re.search(r'\bhref=["\']([^"\']+)["\']', row, re.IGNORECASE)
+        if not href_m:
+            continue
+        href = href_m.group(1).split('#')[0]
+        lolroms_href = href[href.index('lolroms.com') + len('lolroms.com'):] if (wayback and 'lolroms.com' in href) else href
+        name = unquote(lolroms_href.split('/')[-1])
+        ext = os.path.splitext(name)[1]
+        if not ext:
+            continue  # folder/navigation link
+
+        a_text = re.search(r'<a[^>]*>(.*?)</a>', row, re.DOTALL | re.IGNORECASE)
+        if a_text:
+            label = html.unescape(re.sub(r'<[^>]+>', '', a_text.group(1)).strip())
+            fname = label + ext if label and not label.lower().endswith(ext.lower()) else (label or html.unescape(name))
+        else:
+            fname = html.unescape(name)
+
+        size_m = re.search(r'class=["\']file-meta["\'][^>]*>(.*?)</(?:span|div|td|small)>', row, re.DOTALL | re.IGNORECASE)
+        size_str = ''
+        if size_m:
+            meta = html.unescape(re.sub(r'<[^>]+>', '', size_m.group(1)).strip())
+            # format "2026-08-01 • 1 GB" -> take size after separator
+            parts = re.split(r'\s*[•·|]\s*', meta)
+            size_str = parts[-1].strip() if parts else meta
+        _add(fname, size_str, lolroms_href)
+
+    if results:
+        return results, page_title
+
+    # --- Old layout fallback: <main> ul/li.file-item
     main_m = re.search(r'<main[^>]*>(.*)', content, re.DOTALL | re.IGNORECASE)
     main_content = main_m.group(1) if main_m else content
     uls = list(re.finditer(r'<ul[^>]*>', main_content, re.IGNORECASE))
@@ -970,7 +1101,6 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
     if ul_end:
         file_list_block = file_list_block[:ul_end.start()]
 
-    results = []
     for li in re.findall(r'<li[^>]*class=["\']file-item["\'][^>]*>(.*?)</li>',
                          file_list_block, re.DOTALL | re.IGNORECASE):
         href_match = re.search(r'\bhref=["\']([^"\']+)["\']', li, re.IGNORECASE)
@@ -998,11 +1128,7 @@ def fetch_lolroms_filenames(url: str) -> tuple[list, str | None]:
         if not size_m:
             size_m = re.search(r'<span\s+class=["\']file-size["\']>(.*?)</span>', li, re.IGNORECASE)
         size_str = html.unescape(size_m.group(1)).strip() if size_m else ''
-
-        # Build direct URL — href already has correct percent-encoding, just ensure spaces encoded
-        direct_url = 'https://lolroms.com' + quote(lolroms_href, safe='/%:@!$&\'()*+,;=')
-        if fname:
-            results.append((fname, size_str, direct_url))
+        _add(fname, size_str, lolroms_href)
 
     return results, page_title
 
@@ -1095,6 +1221,10 @@ def fetch_libretro_dat(dat_name: str) -> str | None:
     from urllib.parse import quote
     url = LIBRETRO_DAT_BASE + quote(dat_name + '.dat')
     try:
+        from urllib.parse import urlparse as _urlparse
+        scheme = _urlparse(url).scheme.lower()
+        if scheme not in ('http', 'https'):
+            return None
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:124.0) Gecko/20100101 Firefox/124.0'})
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.read().decode('utf-8', errors='replace')
@@ -6941,6 +7071,7 @@ class App:
             except: return 0
 
         def download_one(slot, file_id, fname, size, torrent_tmp):
+            fname = safe_filename(fname)
             thread_dir = os.path.join(dest_dir, f'thread_{file_id}')
             thread_rel = f'thread_{file_id}'
             os.makedirs(thread_dir, exist_ok=True)
@@ -7985,7 +8116,7 @@ class App:
                     return
                 fname     = data['selected']['filename']
                 size_str  = data['selected']['size']
-                dest_path = os.path.join(dest_dir, fname)
+                dest_path = os.path.join(dest_dir, safe_filename(fname))
                 bad_path  = dest_path + '.bad'
                 part_path = dest_path + '.part'
                 url       = url_map.get(fname)
@@ -8209,7 +8340,7 @@ class App:
             with ThreadPoolExecutor(max_workers=20) as executor:
 
                 def submit_slot(slot, fname, url, size):
-                    dest_path = os.path.join(dest_dir, fname)
+                    dest_path = os.path.join(dest_dir, safe_filename(fname))
                     self.update_slot(slot, fname, 0, size or 1)
                     return executor.submit(
                         self._download_file, slot, fname, url, dest_path,
